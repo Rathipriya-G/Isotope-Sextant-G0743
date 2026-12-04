@@ -1,5 +1,5 @@
 /* ========================================
-   G0743: Isotope Sextant — Phase 8 — Dual-Battery Resource System
+   G0743: Isotope Sextant — Phase 9 — Battery-Powered High-Speed Dash
    ======================================== */
 
 (function () {
@@ -79,6 +79,16 @@
       recoverRate: 6,      // charge per second while idle
       lowThreshold: 30,    // percent below which warning shows
       depletionPenalty: 2, // integrity per second when either battery is depleted
+    },
+    // Battery-powered high-speed dash
+    dash: {
+      speed: 2.5,          // dash speed multiplier vs normal movement
+      duration: 0.25,      // seconds the dash lasts
+      cooldown: 1.5,       // seconds between dashes
+      batteryCost: 25,     // charge consumed per dash (from active battery)
+      key: 'Shift',        // keyboard trigger
+      trailLength: 6,      // number of trail segments
+      trailColor: '#bfe3ff',
     },
   };
 
@@ -193,6 +203,18 @@
     mouseX = e.clientX - rect.left;
     mouseY = e.clientY - rect.top;
     mouseActive = true;
+  });
+
+  // Shift key held for dash
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.key === 'Shift') {
+      keys.add('Shift');
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.key === 'Shift') {
+      keys.delete('Shift');
+    }
   });
 
   // ------------------------------------------------------------------
@@ -707,6 +729,15 @@
   }
 
   // ------------------------------------------------------------------
+  // Battery-powered high-speed dash state
+  // ------------------------------------------------------------------
+  let dashIsActive = false;        // whether a dash is currently in progress
+  let dashTimer = 0;               // seconds remaining in current dash
+  let dashCooldownTimer = 0;       // seconds remaining before next dash
+  let dashTrail = [];              // array of {x, y, age} trail segments
+  let dashDirection = { x: 1, y: 0 }; // normalized direction of current dash
+
+  // ------------------------------------------------------------------
   // Dual-battery resource system — drain on active gameplay, recover when idle
   // ------------------------------------------------------------------
   function updateBatteries() {
@@ -738,6 +769,120 @@
         GAME_STATE.objective = 'CAUTION — Integrity degraded';
       }
     }
+  }
+
+  // ------------------------------------------------------------------
+  // High-speed dash — consumes battery, moves rig rapidly in one direction
+  // ------------------------------------------------------------------
+  function startDash() {
+    if (dashIsActive || dashCooldownTimer > 0) return;
+
+    // Determine dash direction from rig movement or facing
+    const moving = Math.abs(rig.vx) > 0.01 || Math.abs(rig.vy) > 0.01;
+    let dx = rig.vx;
+    let dy = rig.vy;
+    if (!moving) {
+      dx = Math.cos(rig.angle);
+      dy = Math.sin(rig.angle);
+    }
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 0.01) return; // no direction to dash
+
+    dashDirection.x = dx / len;
+    dashDirection.y = dy / len;
+
+    // Consume battery — prefer Battery B (movement battery), fall back to A
+    const cost = CONFIG.dash.batteryCost;
+    if (GAME_STATE.batteryB >= cost) {
+      GAME_STATE.batteryB = Math.max(0, GAME_STATE.batteryB - cost);
+    } else if (GAME_STATE.batteryA >= cost) {
+      GAME_STATE.batteryA = Math.max(0, GAME_STATE.batteryA - cost);
+    } else {
+      return; // insufficient battery
+    }
+
+    dashIsActive = true;
+    dashTimer = CONFIG.dash.duration;
+    dashCooldownTimer = CONFIG.dash.cooldown;
+    dashTrail.length = 0;
+  }
+
+  function updateDash() {
+    // Decrement cooldown
+    if (dashCooldownTimer > 0) {
+      dashCooldownTimer = Math.max(0, dashCooldownTimer - 1 / 60);
+    }
+
+    // Trigger dash on Shift press (edge detection via keys set)
+    if (keys.has('Shift')) {
+      startDash();
+      keys.delete('Shift'); // consume the key press so it doesn't repeat
+    }
+
+    // Update dash timer and trail
+    if (dashIsActive) {
+      dashTimer = Math.max(0, dashTimer - 1 / 60);
+
+      // Record trail position
+      dashTrail.push({ x: rig.x, y: rig.y, age: 0 });
+      if (dashTrail.length > CONFIG.dash.trailLength) {
+        dashTrail.shift();
+      }
+
+      // Move rig rapidly along dash direction
+      const dashSpeed = CONFIG.dash.speed;
+      rig.x += dashDirection.x * dashSpeed;
+      rig.y += dashDirection.y * dashSpeed;
+
+      // Clamp to canvas bounds with margin
+      const m = CONFIG.rigMargin;
+      if (rig.x < m) rig.x = m;
+      if (rig.x > width - m) rig.x = width - m;
+      if (rig.y < m) rig.y = m;
+      if (rig.y > height - m) rig.y = height - m;
+
+      // Trail aging
+      for (const t of dashTrail) {
+        t.age += 1 / 60;
+      }
+      dashTrail = dashTrail.filter((t) => t.age < CONFIG.dash.duration);
+
+      if (dashTimer <= 0) {
+        dashIsActive = false;
+      }
+    } else {
+      // Age trail even after dash ends
+      for (const t of dashTrail) {
+        t.age += 1 / 60;
+      }
+      dashTrail = dashTrail.filter((t) => t.age < CONFIG.dash.duration);
+    }
+  }
+
+  function drawDashTrail() {
+    if (dashTrail.length === 0) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let i = 0; i < dashTrail.length; i++) {
+      const t = dashTrail[i];
+      const alpha = 1 - t.age / CONFIG.dash.duration;
+      const width = 4 * alpha;
+
+      ctx.strokeStyle = CONFIG.dash.trailColor;
+      ctx.globalAlpha = 0.6 * alpha;
+      ctx.lineWidth = width;
+      ctx.shadowColor = CONFIG.dash.trailColor;
+      ctx.shadowBlur = 8 * alpha;
+
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, width * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
   }
 
   const rig = new Rig();
@@ -1490,6 +1635,10 @@
 
     updateBatteries();
 
+    // High-speed dash — update and draw trail
+    updateDash();
+    drawDashTrail();
+
 animationId = requestAnimationFrame(animate);
   }
 
@@ -1533,6 +1682,12 @@ animationId = requestAnimationFrame(animate);
       // Reset dual batteries for a fresh game
       GAME_STATE.batteryA = CONFIG.battery.maxCapacity;
       GAME_STATE.batteryB = CONFIG.battery.maxCapacity;
+
+      // Reset dash state for a fresh game
+      dashIsActive = false;
+      dashTimer = 0;
+      dashCooldownTimer = 0;
+      dashTrail.length = 0;
 
       showHUD();
     }, 600);
