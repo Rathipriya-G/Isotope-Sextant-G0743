@@ -1,5 +1,5 @@
 /* ========================================
-   G0743: Isotope Sextant — Phase 5 — Horizon Mirror Alignment
+   G0743: Isotope Sextant — Phase 6 — Safe Sea-Lane Charting
    ======================================== */
 
 (function () {
@@ -43,6 +43,20 @@
       beamLength: 320,                    // length of beam from mirror
       pointerRotateSpeed: 0.035,          // radians per frame when adjusting
     },
+    // Safe sea-lane charting
+    seaLane: {
+      checkpointRadius: 18,               // checkpoint marker radius
+      completionRadius: 55,               // how close rig must be to complete
+      pulseSpeed: 0.003,                  // signal pulse animation speed
+      segmentWidth: 3,                    // lane line width
+      pulseLength: 60,                    // length of signal pulse along segment
+      colors: {
+        safe: '#00d9ff',                  // charted segment (cyan)
+        current: '#bfe3ff',               // current target segment (pale blue)
+        uncharted: 'rgba(0, 217, 255, 0.15)', // uncharted segment
+        danger: '#ff2a2a',                // dangerous area hint
+      },
+    },
   };
 
   // ------------------------------------------------------------------
@@ -69,6 +83,16 @@
   let mirrorX = 0;                        // mirror position (calculated each frame)
   let mirrorY = 0;
   let alignmentLastTime = 0;              // for delta-time tracking
+
+  // ------------------------------------------------------------------
+  // Safe sea-lane charting state
+  // ------------------------------------------------------------------
+  let seaLaneCheckpoints = [];            // array of {x, y, requiredAngle, completed}
+  let seaLaneCurrentIndex = 0;            // index of checkpoint currently being targeted
+  let seaLaneCompletedCount = 0;          // number of checkpoints completed
+  let seaLaneRouteCharted = false;        // all checkpoints + destination done
+  let seaLaneSignalPulse = 0;             // animated pulse position along current segment (0-1)
+  let seaLaneSegmentParticles = [];       // particles when a segment becomes charted
 
   // ------------------------------------------------------------------
   // Canvas setup
@@ -117,6 +141,7 @@
     centerX = width / 2;
     centerY = height / 2;
     placeWarningLights();
+    initSeaLaneCheckpoints();
   }
 
   window.addEventListener('resize', resize);
@@ -257,6 +282,100 @@
       p.draw();
     }
     ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
+  // Sea-lane segment particles — short-lived burst when a segment is charted
+  // ------------------------------------------------------------------
+  class SegmentParticle {
+    constructor(x, y, angle) {
+      this.x = x;
+      this.y = y;
+      const speed = Math.random() * 2.5 + 0.5;
+      this.vx = Math.cos(angle) * speed;
+      this.vy = Math.sin(angle) * speed;
+      this.size = Math.random() * 1.5 + 0.5;
+      this.alpha = 1;
+      this.life = Math.random() * 30 + 15;
+      this.age = 0;
+    }
+
+    update() {
+      this.x += this.vx;
+      this.y += this.vy;
+      this.age++;
+      this.alpha = Math.max(0, 1 - this.age / this.life);
+    }
+
+    draw() {
+      ctx.save();
+      ctx.globalAlpha = this.alpha;
+      ctx.fillStyle = CONFIG.seaLane.colors.safe;
+      ctx.shadowColor = CONFIG.seaLane.colors.safe;
+      ctx.shadowBlur = 5;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function createSegmentParticles(x, y, angle) {
+    seaLaneSegmentParticles.length = 0;
+    for (let i = 0; i < 8; i++) {
+      const spread = (i / 8) * Math.PI * 2;
+      seaLaneSegmentParticles.push(new SegmentParticle(x, y, spread));
+    }
+  }
+
+  function updateSegmentParticles() {
+    for (let i = seaLaneSegmentParticles.length - 1; i >= 0; i--) {
+      const p = seaLaneSegmentParticles[i];
+      p.update();
+      if (p.age >= p.life) {
+        seaLaneSegmentParticles.splice(i, 1);
+      }
+    }
+  }
+
+  function drawSegmentParticles() {
+    if (seaLaneSegmentParticles.length === 0) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of seaLaneSegmentParticles) {
+      p.draw();
+    }
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
+  // Initialize sea-lane checkpoints (scales with canvas size)
+  // ------------------------------------------------------------------
+  function initSeaLaneCheckpoints() {
+    const scale = Math.min(width, height) / 400;
+    const cx = centerX;
+    const cy = centerY;
+
+    // Level 1 checkpoint layout: rig -> CP1 -> CP2 -> CP3 -> Destination
+    const layout = [
+      { angle: -0.75 * Math.PI, dist: 140, requiredAngle: -0.75 * Math.PI },
+      { angle: 0, dist: 190, requiredAngle: 0 },
+      { angle: 0.75 * Math.PI, dist: 140, requiredAngle: 0.75 * Math.PI },
+      { angle: -0.25 * Math.PI, dist: 210, requiredAngle: -0.25 * Math.PI }, // destination
+    ];
+
+    seaLaneCheckpoints = layout.map((cp) => ({
+      x: cx + Math.cos(cp.angle) * cp.dist * scale,
+      y: cy + Math.sin(cp.angle) * cp.dist * scale,
+      requiredAngle: cp.requiredAngle,
+      completed: false,
+    }));
+
+    seaLaneCurrentIndex = 0;
+    seaLaneCompletedCount = 0;
+    seaLaneRouteCharted = false;
+    seaLaneSignalPulse = 0;
+    seaLaneSegmentParticles.length = 0;
   }
 
   // ------------------------------------------------------------------
@@ -967,6 +1086,151 @@
   }
 
   // ------------------------------------------------------------------
+  // Safe sea-lane charting logic
+  // ------------------------------------------------------------------
+  function updateSeaLane(time) {
+    if (seaLaneRouteCharted || seaLaneCheckpoints.length === 0) return;
+
+    const cp = seaLaneCheckpoints[seaLaneCurrentIndex];
+    if (!cp) return;
+
+    const dx = rig.x - cp.x;
+    const dy = rig.y - cp.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    seaLaneSignalPulse += CONFIG.seaLane.pulseSpeed;
+    if (seaLaneSignalPulse > 1) seaLaneSignalPulse = 0;
+
+    const angleDiff = Math.abs(angularDifference(alignmentPointerAngle, cp.requiredAngle));
+    const isAlignedForCheckpoint = angleDiff <= CONFIG.alignment.tolerance;
+
+    if (!cp.completed && dist <= CONFIG.seaLane.completionRadius && isAlignedForCheckpoint && alignmentCompleted) {
+      cp.completed = true;
+      seaLaneCompletedCount++;
+      createSegmentParticles(cp.x, cp.y, alignmentPointerAngle);
+
+      if (seaLaneCurrentIndex < seaLaneCheckpoints.length - 1) {
+        seaLaneCurrentIndex++;
+        alignmentCompleted = false;
+        alignmentHoldTimer = 0;
+        CONFIG.alignment.targetAngle = seaLaneCheckpoints[seaLaneCurrentIndex].requiredAngle;
+        alignmentPointerAngle = 0;
+      } else {
+        seaLaneRouteCharted = true;
+        GAME_STATE.progress = 100;
+        GAME_STATE.objective = 'Route charted — safe lane established';
+      }
+
+      if (!seaLaneRouteCharted) {
+        const remaining = seaLaneCheckpoints.length - seaLaneCurrentIndex;
+        GAME_STATE.objective = `Chart lane — ${remaining} checkpoint${remaining !== 1 ? 's' : ''} remaining`;
+      }
+      GAME_STATE.progress = Math.round((seaLaneCompletedCount / seaLaneCheckpoints.length) * 100);
+    }
+  }
+
+  function drawSeaLane(time) {
+    if (seaLaneCheckpoints.length === 0) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+
+    const routePoints = [{ x: rig.x, y: rig.y }];
+    for (const cp of seaLaneCheckpoints) {
+      routePoints.push({ x: cp.x, y: cp.y });
+    }
+
+    for (let i = 0; i < routePoints.length - 1; i++) {
+      const p1 = routePoints[i];
+      const p2 = routePoints[i + 1];
+      const segmentIndex = i;
+
+      const isCharted = segmentIndex < seaLaneCompletedCount;
+      const isCurrent = segmentIndex === seaLaneCompletedCount && !seaLaneRouteCharted;
+
+      let color, alpha, width, blur;
+      if (isCharted) {
+        color = CONFIG.seaLane.colors.safe;
+        alpha = 0.9;
+        width = CONFIG.seaLane.segmentWidth;
+        blur = 14;
+      } else if (isCurrent) {
+        color = CONFIG.seaLane.colors.current;
+        alpha = 0.6;
+        width = CONFIG.seaLane.segmentWidth;
+        blur = 8;
+      } else {
+        color = CONFIG.seaLane.colors.uncharted;
+        alpha = 0.25;
+        width = 1.5;
+        blur = 0;
+      }
+
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = width;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+
+      if (isCurrent && !seaLaneRouteCharted) {
+        const segAngle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        const pulseX = p1.x + (p2.x - p1.x) * seaLaneSignalPulse;
+        const pulseY = p1.y + (p2.y - p1.y) * seaLaneSignalPulse;
+        ctx.strokeStyle = CONFIG.seaLane.colors.safe;
+        ctx.globalAlpha = 0.9;
+        ctx.lineWidth = 2.5;
+        ctx.shadowColor = CONFIG.seaLane.colors.safe;
+        ctx.shadowBlur = 16;
+        ctx.beginPath();
+        ctx.moveTo(pulseX - Math.cos(segAngle) * CONFIG.seaLane.pulseLength,
+                   pulseY - Math.sin(segAngle) * CONFIG.seaLane.pulseLength);
+        ctx.lineTo(pulseX, pulseY);
+        ctx.stroke();
+      }
+    }
+
+    for (let i = 0; i < seaLaneCheckpoints.length; i++) {
+      const cp = seaLaneCheckpoints[i];
+      const isCompleted = cp.completed;
+      const isCurrent = i === seaLaneCurrentIndex && !seaLaneRouteCharted;
+
+      ctx.fillStyle = isCompleted
+        ? CONFIG.seaLane.colors.safe
+        : isCurrent
+          ? CONFIG.seaLane.colors.current
+          : CONFIG.seaLane.colors.uncharted;
+      ctx.globalAlpha = isCompleted || isCurrent ? 0.9 : 0.3;
+      ctx.shadowColor = ctx.fillStyle;
+      ctx.shadowBlur = isCompleted || isCurrent ? 10 : 0;
+
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, CONFIG.seaLane.checkpointRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#05070a';
+      ctx.globalAlpha = 0.9;
+      ctx.font = '10px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(i + 1), cp.x, cp.y);
+    }
+
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
+  // Expose route completion state for later phases
+  // ------------------------------------------------------------------
+  function isRouteCharted() {
+    return seaLaneRouteCharted;
+  }
+
+  // ------------------------------------------------------------------
   // Animation loop — requestAnimationFrame with elapsed time
   // ------------------------------------------------------------------
   function animate(timestamp) {
@@ -995,6 +1259,12 @@
     drawMirror(alignmentState);
     updateBurstParticles();
     drawBurstParticles();
+
+    // Safe sea-lane charting — update and draw
+    updateSeaLane(time);
+    drawSeaLane(time);
+    updateSegmentParticles();
+    drawSegmentParticles();
 
     // Player rig — drawn last so it sits on top of the chamber
     rig.update();
@@ -1036,6 +1306,10 @@
       GAME_STATE.progress = 0;
       GAME_STATE.objective = 'Align the sextant';
       burstParticles.length = 0;
+
+      // Reset sea-lane charting state for a fresh game
+      initSeaLaneCheckpoints();
+
       showHUD();
     }, 600);
   }
