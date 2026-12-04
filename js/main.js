@@ -35,6 +35,21 @@
   };
 
   // ------------------------------------------------------------------
+  // Centralized game state — values consumed by the HUD and future phases
+  // ------------------------------------------------------------------
+  const GAME_STATE = {
+    level: 1,
+    levelName: 'Containment Chamber',
+    objective: 'Align the sextant',
+    progress: 0, // 0-100
+    batteryA: 100, // 0-100
+    batteryB: 100, // 0-100
+    survivalTime: 0, // seconds
+    integrity: 100, // 0-100
+    lives: 3,
+  };
+
+  // ------------------------------------------------------------------
   // Canvas setup
   // ------------------------------------------------------------------
   const canvas = document.getElementById('gameCanvas');
@@ -52,6 +67,22 @@
   let mouseX = centerX;
   let mouseY = centerY;
   let mouseActive = false;
+
+  // HUD element references
+  const hudEls = {
+    container: null,
+    level: null,
+    levelName: null,
+    objective: null,
+    progress: null,
+    progressText: null,
+    batteryA: null,
+    batteryAText: null,
+    batteryB: null,
+    batteryBText: null,
+    time: null,
+    integrity: null,
+  };
 
   // ------------------------------------------------------------------
   // Resize handling
@@ -594,6 +625,75 @@
   }
 
   // ------------------------------------------------------------------
+  // HUD helpers
+  // ------------------------------------------------------------------
+  function initHUDRefs() {
+    hudEls.container = document.getElementById('game-hud');
+    hudEls.level = document.getElementById('hud-level');
+    hudEls.levelName = document.getElementById('hud-level-name');
+    hudEls.objective = document.getElementById('hud-objective');
+    hudEls.progress = document.getElementById('hud-progress');
+    hudEls.progressText = document.getElementById('hud-progress-text');
+    hudEls.batteryA = document.getElementById('hud-battery-a');
+    hudEls.batteryAText = document.getElementById('hud-battery-a-text');
+    hudEls.batteryB = document.getElementById('hud-battery-b');
+    hudEls.batteryBText = document.getElementById('hud-battery-b-text');
+    hudEls.time = document.getElementById('hud-time');
+    hudEls.integrity = document.getElementById('hud-integrity');
+  }
+
+  function formatTime(seconds) {
+    const m = Math.floor(seconds / 60);
+    const s = Math.floor(seconds % 60);
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
+
+  function updateHUD(time) {
+    if (!hudEls.container) return;
+
+    const survivalSeconds = time / 1000;
+    GAME_STATE.survivalTime = survivalSeconds;
+
+    // Level
+    if (hudEls.level) hudEls.level.textContent = GAME_STATE.level;
+    if (hudEls.levelName) hudEls.levelName.textContent = GAME_STATE.levelName;
+
+    // Objective
+    if (hudEls.objective) hudEls.objective.textContent = GAME_STATE.objective;
+    if (hudEls.progress) hudEls.progress.style.width = GAME_STATE.progress + '%';
+    if (hudEls.progressText) hudEls.progressText.textContent = GAME_STATE.progress + '%';
+
+    // Batteries — amber warning below 30%
+    const setBattery = (fillEl, textEl, value) => {
+      if (fillEl) {
+        fillEl.style.width = value + '%';
+        fillEl.classList.toggle('warn', value < 30);
+      }
+      if (textEl) textEl.textContent = value + '%';
+    };
+    setBattery(hudEls.batteryA, hudEls.batteryAText, GAME_STATE.batteryA);
+    setBattery(hudEls.batteryB, hudEls.batteryBText, GAME_STATE.batteryB);
+
+    // Time
+    if (hudEls.time) hudEls.time.textContent = formatTime(survivalSeconds);
+
+    // Integrity
+    if (hudEls.integrity) hudEls.integrity.textContent = GAME_STATE.integrity + '%';
+  }
+
+  function showHUD() {
+    if (hudEls.container) {
+      hudEls.container.classList.remove('hud-hidden');
+    }
+  }
+
+  function hideHUD() {
+    if (hudEls.container) {
+      hudEls.container.classList.add('hud-hidden');
+    }
+  }
+
+  // ------------------------------------------------------------------
   // Animation loop — requestAnimationFrame with elapsed time
   // ------------------------------------------------------------------
   function animate(timestamp) {
@@ -617,6 +717,9 @@
     // Player rig — drawn last so it sits on top of the chamber
     rig.update();
     rig.draw(time);
+
+    // Update HUD from centralized game state
+    updateHUD(time);
 
     animationId = requestAnimationFrame(animate);
   }
@@ -644,6 +747,7 @@
       }
 
       // Animation loop continues; game mechanics will be added in later phases.
+      showHUD();
     }, 600);
   }
 
@@ -668,5 +772,7 @@
   // Initialize
   // ------------------------------------------------------------------
   resize();
+  initHUDRefs();
+  hideHUD();
   animate();
 })();

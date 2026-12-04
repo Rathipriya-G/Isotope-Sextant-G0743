@@ -23,6 +23,62 @@
         </div>
       </header>
     </div>
+
+    <!-- Gameplay HUD — hidden until startGame() -->
+    <div id="game-hud" class="hud-hidden">
+      <div class="hud-grid">
+        <!-- Row 1: title | level -->
+        <div class="hud-panel hud-title">
+          <div class="hud-label">ISOTOPE SEXTANT</div>
+        </div>
+        <div class="hud-panel hud-level">
+          <div class="hud-label">LEVEL</div>
+          <div class="hud-value" id="hud-level">1</div>
+          <div class="hud-sub" id="hud-level-name">Containment Chamber</div>
+        </div>
+        <!-- Row 2: objective | batteries -->
+        <div class="hud-panel hud-objective">
+          <div class="hud-label">OBJECTIVE</div>
+          <div class="hud-value" id="hud-objective">Align the sextant</div>
+          <div class="progress-bar">
+            <div class="progress-fill" id="hud-progress"></div>
+          </div>
+          <div class="hud-sub" id="hud-progress-text">0%</div>
+        </div>
+        <div class="hud-panel hud-batteries">
+          <div class="battery-meter">
+            <div class="battery-label">BATTERY A</div>
+            <div class="battery-bar">
+              <div class="battery-fill" id="hud-battery-a"></div>
+            </div>
+            <div class="battery-value" id="hud-battery-a-text">100%</div>
+          </div>
+          <div class="battery-meter">
+            <div class="battery-label">BATTERY B</div>
+            <div class="battery-bar">
+              <div class="battery-fill" id="hud-battery-b"></div>
+            </div>
+            <div class="battery-value" id="hud-battery-b-text">100%</div>
+          </div>
+        </div>
+        <!-- Row 3: stats | controls -->
+        <div class="hud-panel hud-stats">
+          <div class="stat">
+            <div class="stat-label">TIME</div>
+            <div class="stat-value" id="hud-time">00:00</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">INTEGRITY</div>
+            <div class="stat-value" id="hud-integrity">100%</div>
+          </div>
+        </div>
+        <div class="hud-panel hud-controls">
+          <div class="control-hint"><span class="key">WASD / Arrows</span> Move</div>
+          <div class="control-hint"><span class="key">Mouse</span> Aim</div>
+          <div class="control-hint"><span class="key">Space</span> Interact</div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="js/main.js"></script>
