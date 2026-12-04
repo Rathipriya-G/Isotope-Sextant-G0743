@@ -1,5 +1,5 @@
 /* ========================================
-   G0743: Isotope Sextant — Phase 3 — Controllable Sextant Rig
+   G0743: Isotope Sextant — Phase 5 — Horizon Mirror Alignment
    ======================================== */
 
 (function () {
@@ -32,6 +32,17 @@
     rigCoreColor: '#00d9ff',
     rigPointerColor: '#bfe3ff',
     rigReticleColor: '#00d9ff',
+    // Horizon mirror alignment
+    alignment: {
+      targetAngle: -0.5 * Math.PI,        // target direction (straight up)
+      tolerance: 0.12,                    // radians (~7 deg) for "aligned"
+      nearTolerance: 0.4,                 // radians (~23 deg) for "nearly aligned"
+      holdTime: 1.5,                      // seconds to hold alignment before completion
+      mirrorDistance: 150,                // distance from center to mirror
+      mirrorAngle: -0.75 * Math.PI,       // mirror position angle from center
+      beamLength: 320,                    // length of beam from mirror
+      pointerRotateSpeed: 0.035,          // radians per frame when adjusting
+    },
   };
 
   // ------------------------------------------------------------------
@@ -48,6 +59,16 @@
     integrity: 100, // 0-100
     lives: 3,
   };
+
+  // ------------------------------------------------------------------
+  // Alignment state
+  // ------------------------------------------------------------------
+  let alignmentPointerAngle = 0;          // current pointer direction (radians)
+  let alignmentHoldTimer = 0;             // seconds held within tolerance
+  let alignmentCompleted = false;         // whether target has been aligned
+  let mirrorX = 0;                        // mirror position (calculated each frame)
+  let mirrorY = 0;
+  let alignmentLastTime = 0;              // for delta-time tracking
 
   // ------------------------------------------------------------------
   // Canvas setup
@@ -173,6 +194,72 @@
   }
 
   // ------------------------------------------------------------------
+  // Burst particles — short-lived success burst at alignment completion
+  // ------------------------------------------------------------------
+  class BurstParticle {
+    constructor(x, y, angle) {
+      this.x = x;
+      this.y = y;
+      const speed = Math.random() * 3 + 1;
+      this.vx = Math.cos(angle) * speed;
+      this.vy = Math.sin(angle) * speed;
+      this.size = Math.random() * 2 + 0.5;
+      this.alpha = 1;
+      this.life = Math.random() * 40 + 20;
+      this.age = 0;
+    }
+
+    update() {
+      this.x += this.vx;
+      this.y += this.vy;
+      this.age++;
+      this.alpha = Math.max(0, 1 - this.age / this.life);
+    }
+
+    draw() {
+      ctx.save();
+      ctx.globalAlpha = this.alpha;
+      ctx.fillStyle = CONFIG.cyan;
+      ctx.shadowColor = CONFIG.cyan;
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  const burstParticles = [];
+
+  function createBurst(x, y, angle) {
+    burstParticles.length = 0;
+    for (let i = 0; i < 12; i++) {
+      const spread = (i / 12) * Math.PI * 2;
+      burstParticles.push(new BurstParticle(x, y, spread));
+    }
+  }
+
+  function updateBurstParticles() {
+    for (let i = burstParticles.length - 1; i >= 0; i--) {
+      const p = burstParticles[i];
+      p.update();
+      if (p.age >= p.life) {
+        burstParticles.splice(i, 1);
+      }
+    }
+  }
+
+  function drawBurstParticles() {
+    if (burstParticles.length === 0) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of burstParticles) {
+      p.draw();
+    }
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
   // Player-controlled sextant rig
   // ------------------------------------------------------------------
   class Rig {
@@ -187,12 +274,12 @@
     }
 
     update() {
-      // Keyboard acceleration
+      // Keyboard acceleration — ArrowLeft/ArrowRight reserved for alignment pointer
       let ax = 0;
       let ay = 0;
 
-      if (keys.has('ArrowLeft') || keys.has('KeyA') || keys.has('a')) ax -= 1;
-      if (keys.has('ArrowRight') || keys.has('KeyD') || keys.has('d')) ax += 1;
+      if (keys.has('KeyA') || keys.has('a')) ax -= 1;
+      if (keys.has('KeyD') || keys.has('d')) ax += 1;
       if (keys.has('ArrowUp') || keys.has('KeyW') || keys.has('w')) ay -= 1;
       if (keys.has('ArrowDown') || keys.has('KeyS') || keys.has('s')) ay += 1;
 
@@ -694,6 +781,192 @@
   }
 
   // ------------------------------------------------------------------
+  // Horizon mirror alignment logic
+  // ------------------------------------------------------------------
+  function normalizeAngle(a) {
+    return ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  }
+
+  function angularDifference(a, b) {
+    let diff = a - b;
+    diff = ((diff + Math.PI) % (Math.PI * 2)) - Math.PI;
+    return diff;
+  }
+
+  function updateAlignment(time) {
+    const dt = alignmentLastTime === 0 ? 0 : (time - alignmentLastTime) / 1000;
+    alignmentLastTime = time;
+
+    // Adjust pointer angle with Left/Right arrows (independent of rig movement)
+    if (keys.has('ArrowLeft')) {
+      alignmentPointerAngle -= CONFIG.alignment.pointerRotateSpeed;
+    }
+    if (keys.has('ArrowRight')) {
+      alignmentPointerAngle += CONFIG.alignment.pointerRotateSpeed;
+    }
+
+    // Mouse control: when cursor is near the mirror, pointer tracks toward it
+    const mouseToMirrorDx = mouseX - mirrorX;
+    const mouseToMirrorDy = mouseY - mirrorY;
+    const mouseToMirrorDist = Math.sqrt(mouseToMirrorDx * mouseToMirrorDx + mouseToMirrorDy * mouseToMirrorDy);
+    if (mouseToMirrorDist < 120 && mouseToMirrorDist > 8) {
+      alignmentPointerAngle = Math.atan2(mouseToMirrorDy, mouseToMirrorDx);
+    }
+
+    alignmentPointerAngle = normalizeAngle(alignmentPointerAngle);
+
+    // Mirror position (recalculated each frame for responsiveness)
+    mirrorX = centerX + Math.cos(CONFIG.alignment.mirrorAngle) * CONFIG.alignment.mirrorDistance;
+    mirrorY = centerY + Math.sin(CONFIG.alignment.mirrorAngle) * CONFIG.alignment.mirrorDistance;
+
+    // Angular difference between pointer and target
+    const diff = angularDifference(alignmentPointerAngle, CONFIG.alignment.targetAngle);
+    const absDiff = Math.abs(diff);
+
+    const isAligned = absDiff <= CONFIG.alignment.tolerance;
+    const isNearly = absDiff <= CONFIG.alignment.nearTolerance;
+
+    if (!alignmentCompleted) {
+      if (isAligned) {
+        alignmentHoldTimer += dt;
+        if (alignmentHoldTimer >= CONFIG.alignment.holdTime) {
+          alignmentCompleted = true;
+          GAME_STATE.progress = 100;
+          GAME_STATE.objective = 'Alignment locked';
+          createBurst(mirrorX, mirrorY, alignmentPointerAngle);
+        }
+      } else {
+        // Decay hold timer when misaligned, faster when far off
+        const decayRate = isNearly ? 0.5 : 1.5;
+        alignmentHoldTimer = Math.max(0, alignmentHoldTimer - dt * decayRate);
+      }
+    }
+
+    return { isAligned, isNearly, absDiff, diff, alignmentHoldTimer };
+  }
+
+  function drawMirror(state) {
+    ctx.save();
+    ctx.translate(mirrorX, mirrorY);
+
+    // Mirror base ring
+    ctx.fillStyle = CONFIG.metalDark;
+    ctx.strokeStyle = CONFIG.metalMid;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Mirror surface line
+    const surfaceAngle = CONFIG.alignment.mirrorAngle + Math.PI / 2;
+    ctx.strokeStyle = CONFIG.cyan;
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(surfaceAngle) * 9, Math.sin(surfaceAngle) * 9);
+    ctx.lineTo(Math.cos(surfaceAngle + Math.PI) * 9, Math.sin(surfaceAngle + Math.PI) * 9);
+    ctx.stroke();
+
+    // Target angle indicator (outer ring + marker)
+    ctx.strokeStyle = CONFIG.paleBlue;
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = 0.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 30, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.save();
+    ctx.rotate(CONFIG.alignment.targetAngle);
+    ctx.strokeStyle = CONFIG.paleBlue;
+    ctx.globalAlpha = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(24, 0);
+    ctx.lineTo(30, 0);
+    ctx.stroke();
+    ctx.restore();
+
+    // Rotating alignment pointer
+    const pointerColor = state.isAligned
+      ? CONFIG.cyan
+      : state.isNearly
+        ? CONFIG.amber
+        : '#ff2a2a';
+    const pointerAlpha = state.isAligned ? 0.95 : 0.6;
+    const pointerBlur = state.isAligned ? 18 : 6;
+
+    ctx.save();
+    ctx.rotate(alignmentPointerAngle);
+    ctx.strokeStyle = pointerColor;
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = pointerAlpha;
+    ctx.shadowColor = pointerColor;
+    ctx.shadowBlur = pointerBlur;
+    // Pointer shaft
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.lineTo(26, 0);
+    ctx.stroke();
+    // Pointer head
+    ctx.beginPath();
+    ctx.moveTo(26, 0);
+    ctx.lineTo(22, -3);
+    ctx.lineTo(22, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Hold timer ring (fills up as alignment is held)
+    if (!alignmentCompleted && alignmentHoldTimer > 0) {
+      const holdPct = alignmentHoldTimer / CONFIG.alignment.holdTime;
+      ctx.strokeStyle = CONFIG.cyan;
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = 0.7;
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, -0.5 * Math.PI, (-0.5 + holdPct * 2) * Math.PI);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawBeam(state) {
+    const beamColor = state.isAligned
+      ? CONFIG.cyan
+      : state.isNearly
+        ? CONFIG.amber
+        : 'rgba(255, 42, 42, 0.25)';
+    const beamAlpha = state.isAligned ? 0.85 : state.isNearly ? 0.5 : 0.3;
+    const beamWidth = state.isAligned ? 3.5 : state.isNearly ? 2 : 1;
+    const beamBlur = state.isAligned ? 22 : state.isNearly ? 10 : 4;
+
+    ctx.save();
+    ctx.globalAlpha = beamAlpha;
+    ctx.strokeStyle = beamColor;
+    ctx.lineWidth = beamWidth;
+    ctx.lineCap = 'round';
+    ctx.shadowColor = beamColor;
+    ctx.shadowBlur = beamBlur;
+
+    // Beam segment 1: rig -> mirror
+    ctx.beginPath();
+    ctx.moveTo(rig.x, rig.y);
+    ctx.lineTo(mirrorX, mirrorY);
+    ctx.stroke();
+
+    // Beam segment 2: mirror -> along pointer direction
+    ctx.beginPath();
+    ctx.moveTo(mirrorX, mirrorY);
+    ctx.lineTo(
+      mirrorX + Math.cos(alignmentPointerAngle) * CONFIG.alignment.beamLength,
+      mirrorY + Math.sin(alignmentPointerAngle) * CONFIG.alignment.beamLength
+    );
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
   // Animation loop — requestAnimationFrame with elapsed time
   // ------------------------------------------------------------------
   function animate(timestamp) {
@@ -713,6 +986,15 @@
     // Self-illuminated effects drawn on top (not dimmed by ambient flicker)
     drawParticles();
     drawWarningLights(time);
+
+    // Horizon mirror alignment — update and draw
+    const alignmentState = updateAlignment(time);
+
+    // Beam drawn before rig so rig sits on top
+    drawBeam(alignmentState);
+    drawMirror(alignmentState);
+    updateBurstParticles();
+    drawBurstParticles();
 
     // Player rig — drawn last so it sits on top of the chamber
     rig.update();
@@ -747,6 +1029,13 @@
       }
 
       // Animation loop continues; game mechanics will be added in later phases.
+      // Reset alignment state for a fresh game
+      alignmentPointerAngle = 0;
+      alignmentHoldTimer = 0;
+      alignmentCompleted = false;
+      GAME_STATE.progress = 0;
+      GAME_STATE.objective = 'Align the sextant';
+      burstParticles.length = 0;
       showHUD();
     }, 600);
   }
