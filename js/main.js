@@ -1,5 +1,5 @@
 /* ========================================
-   G0743: Isotope Sextant — Phase 6 — Safe Sea-Lane Charting
+   G0743: Isotope Sextant — Phase 7 — Moving Shoals & Collision Detection
    ======================================== */
 
 (function () {
@@ -57,6 +57,21 @@
         danger: '#ff2a2a',                // dangerous area hint
       },
     },
+    // Moving shoal hazards
+    shoals: {
+      count: 4,
+      radius: 14,
+      hitboxRadius: 20,
+      baseSpeed: 0.10,
+      speedVariance: 0.06,
+      colors: {
+        core: '#ff2a2a',
+        glow: 'rgba(255, 42, 42, 0.35)',
+        ring: '#ffb300',
+      },
+      cooldownSeconds: 1.0,
+      integrityPenalty: 15,
+    },
   };
 
   // ------------------------------------------------------------------
@@ -93,6 +108,12 @@
   let seaLaneRouteCharted = false;        // all checkpoints + destination done
   let seaLaneSignalPulse = 0;             // animated pulse position along current segment (0-1)
   let seaLaneSegmentParticles = [];       // particles when a segment becomes charted
+
+  // ------------------------------------------------------------------
+  // Moving shoal hazard state
+  // ------------------------------------------------------------------
+  let shoals = [];                        // array of {x, y, vx, vy, radius, path, bounds}
+  let shoalCollisionCooldown = 0;         // seconds remaining before next penalty allowed
 
   // ------------------------------------------------------------------
   // Canvas setup
@@ -142,6 +163,7 @@
     centerY = height / 2;
     placeWarningLights();
     initSeaLaneCheckpoints();
+    initShoals();
   }
 
   window.addEventListener('resize', resize);
@@ -379,7 +401,92 @@
   }
 
   // ------------------------------------------------------------------
-  // Player-controlled sextant rig
+  // Shoal class — moving hazard with oscillating path
+  // ------------------------------------------------------------------
+  class Shoal {
+    constructor(index) {
+      this.index = index;
+      this.radius = CONFIG.shoals.radius;
+      this.hitboxRadius = CONFIG.shoals.hitboxRadius;
+      this.reset();
+    }
+
+    reset() {
+      const angle = (this.index / CONFIG.shoals.count) * Math.PI * 2;
+      const dist = 180 + (this.index % 3) * 40;
+      const scale = Math.min(width, height) / 400;
+      this.x = centerX + Math.cos(angle) * dist * scale;
+      this.y = centerY + Math.sin(angle) * dist * scale;
+
+      const pathAngle = angle + Math.PI / 2;
+      this.pathAngle = pathAngle;
+      this.pathLength = 120 + Math.random() * 60;
+      this.pathOffset = Math.random() * Math.PI * 2;
+      this.speed = CONFIG.shoals.baseSpeed + Math.random() * CONFIG.shoals.speedVariance;
+      if (this.index % 2 === 1) this.speed = -this.speed;
+      this.pulsePhase = Math.random() * Math.PI * 2;
+    }
+
+    update() {
+      const t = Date.now() * 0.001 * this.speed + this.pathOffset;
+      const oscillation = Math.sin(t);
+
+      this.x = centerX + Math.cos(this.pathAngle) * (oscillation * this.pathLength * 0.5);
+      this.y = centerY + Math.sin(this.pathAngle) * (oscillation * this.pathLength * 0.5);
+
+      const m = CONFIG.shoals.hitboxRadius + 10;
+      if (this.x < m) this.x = m;
+      if (this.x > width - m) this.x = width - m;
+      if (this.y < m) this.y = m;
+      if (this.y > height - m) this.y = height - m;
+
+      this.pulsePhase += 0.05;
+    }
+
+    draw() {
+      const pulse = Math.sin(this.pulsePhase) * 0.4 + 0.6;
+      const glowAlpha = 0.3 + pulse * 0.4;
+
+      ctx.save();
+      ctx.translate(this.x, this.y);
+
+      ctx.strokeStyle = CONFIG.shoals.colors.glow;
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = glowAlpha;
+      ctx.shadowColor = CONFIG.shoals.colors.core;
+      ctx.shadowBlur = 12 * pulse;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius + 6, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = CONFIG.shoals.colors.ring;
+      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = 0.7;
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius + 2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = CONFIG.shoals.colors.core;
+      ctx.globalAlpha = 0.9;
+      ctx.shadowBlur = 8 * pulse;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#05070a';
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-this.radius * 0.5, -this.radius * 0.5);
+      ctx.lineTo(this.radius * 0.5, this.radius * 0.5);
+      ctx.moveTo(this.radius * 0.5, -this.radius * 0.5);
+      ctx.lineTo(-this.radius * 0.5, this.radius * 0.5);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+  }
   // ------------------------------------------------------------------
   class Rig {
     constructor() {
@@ -527,6 +634,67 @@
       }
 
       ctx.restore();
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Initialize shoals (scales with canvas size)
+  // ------------------------------------------------------------------
+  function initShoals() {
+    shoals = [];
+    for (let i = 0; i < CONFIG.shoals.count; i++) {
+      shoals.push(new Shoal(i));
+    }
+    shoalCollisionCooldown = 0;
+  }
+
+  // ------------------------------------------------------------------
+  // Update shoals — move along oscillating paths
+  // ------------------------------------------------------------------
+  function updateShoals() {
+    for (const shoal of shoals) {
+      shoal.update();
+    }
+
+    if (shoalCollisionCooldown > 0) {
+      shoalCollisionCooldown -= 1 / 60;
+      if (shoalCollisionCooldown < 0) shoalCollisionCooldown = 0;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Draw shoals
+  // ------------------------------------------------------------------
+  function drawShoals() {
+    for (const shoal of shoals) {
+      shoal.draw();
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Check collisions between rig and shoals
+  // ------------------------------------------------------------------
+  function checkShoalCollisions() {
+    if (shoalCollisionCooldown > 0) return;
+
+    for (const shoal of shoals) {
+      const dx = rig.x - shoal.x;
+      const dy = rig.y - shoal.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+
+      if (dist <= rig.radius + shoal.hitboxRadius) {
+        shoalCollisionCooldown = CONFIG.shoals.cooldownSeconds;
+        GAME_STATE.integrity = Math.max(0, GAME_STATE.integrity - CONFIG.shoals.integrityPenalty);
+        createBurst(shoal.x, shoal.y, Math.atan2(dy, dx));
+
+        if (GAME_STATE.integrity <= 30) {
+          GAME_STATE.objective = 'WARNING — Integrity critical';
+        } else if (GAME_STATE.integrity <= 60) {
+          GAME_STATE.objective = 'CAUTION — Integrity degraded';
+        }
+
+        break;
+      }
     }
   }
 
@@ -1266,6 +1434,11 @@
     updateSegmentParticles();
     drawSegmentParticles();
 
+    // Moving shoals — update, draw, and collision check
+    updateShoals();
+    drawShoals();
+    checkShoalCollisions();
+
     // Player rig — drawn last so it sits on top of the chamber
     rig.update();
     rig.draw(time);
@@ -1309,6 +1482,9 @@
 
       // Reset sea-lane charting state for a fresh game
       initSeaLaneCheckpoints();
+
+      // Reset shoal hazards for a fresh game
+      initShoals();
 
       showHUD();
     }, 600);
