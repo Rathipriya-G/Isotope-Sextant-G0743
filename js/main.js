@@ -1,5 +1,5 @@
 /* ========================================
-   G0743: Isotope Sextant — Phase 2 — Atmospheric Cyclotron Chamber
+   G0743: Isotope Sextant — Phase 3 — Controllable Sextant Rig
    ======================================== */
 
 (function () {
@@ -23,6 +23,15 @@
     baseRadius: 50,
     ringSpacing: 58,
     ringScaleBase: 400,
+    // Player rig
+    rigRadius: 22,
+    rigSpeed: 0.28,
+    rigAccel: 0.018,
+    rigFriction: 0.86,
+    rigMargin: 28,
+    rigCoreColor: '#00d9ff',
+    rigPointerColor: '#bfe3ff',
+    rigReticleColor: '#00d9ff',
   };
 
   // ------------------------------------------------------------------
@@ -37,6 +46,12 @@
   let centerY = 0;
   let animationId = null;
   let startTime = 0;
+
+  // Input state
+  const keys = new Set();
+  let mouseX = centerX;
+  let mouseY = centerY;
+  let mouseActive = false;
 
   // ------------------------------------------------------------------
   // Resize handling
@@ -54,6 +69,24 @@
 
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', resize);
+
+  // Keyboard input
+  window.addEventListener('keydown', (e) => {
+    keys.add(e.code);
+    keys.add(e.key.toLowerCase());
+  });
+  window.addEventListener('keyup', (e) => {
+    keys.delete(e.code);
+    keys.delete(e.key.toLowerCase());
+  });
+
+  // Mouse positioning — rig drifts toward cursor
+  window.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    mouseX = e.clientX - rect.left;
+    mouseY = e.clientY - rect.top;
+    mouseActive = true;
+  });
 
   // ------------------------------------------------------------------
   // Particle system — atmospheric dust / fog (recycled, no new creation)
@@ -107,6 +140,160 @@
   for (let i = 0; i < CONFIG.particleCount; i++) {
     particles.push(new Particle());
   }
+
+  // ------------------------------------------------------------------
+  // Player-controlled sextant rig
+  // ------------------------------------------------------------------
+  class Rig {
+    constructor() {
+      this.x = centerX;
+      this.y = centerY;
+      this.vx = 0;
+      this.vy = 0;
+      this.angle = 0; // facing direction in radians
+      this.radius = CONFIG.rigRadius;
+      this.bobOffset = Math.random() * Math.PI * 2;
+    }
+
+    update() {
+      // Keyboard acceleration
+      let ax = 0;
+      let ay = 0;
+
+      if (keys.has('ArrowLeft') || keys.has('KeyA') || keys.has('a')) ax -= 1;
+      if (keys.has('ArrowRight') || keys.has('KeyD') || keys.has('d')) ax += 1;
+      if (keys.has('ArrowUp') || keys.has('KeyW') || keys.has('w')) ay -= 1;
+      if (keys.has('ArrowDown') || keys.has('KeyS') || keys.has('s')) ay += 1;
+
+      // Normalize diagonal input so speed is consistent
+      if (ax !== 0 || ay !== 0) {
+        const len = Math.sqrt(ax * ax + ay * ay);
+        ax /= len;
+        ay /= len;
+        this.vx += ax * CONFIG.rigAccel;
+        this.vy += ay * CONFIG.rigAccel;
+
+        // Face the direction of movement
+        this.angle = Math.atan2(ay, ax);
+        mouseActive = false;
+      } else {
+        // Apply friction when no keys pressed
+        this.vx *= CONFIG.rigFriction;
+        this.vy *= CONFIG.rigFriction;
+      }
+
+      // Mouse control: when mouse moves, rig drifts toward it
+      if (mouseActive) {
+        const dx = mouseX - this.x;
+        const dy = mouseY - this.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist > 4) {
+          this.vx += (dx / dist) * CONFIG.rigAccel * 0.6;
+          this.vy += (dy / dist) * CONFIG.rigAccel * 0.6;
+          this.angle = Math.atan2(dy, dx);
+        }
+      }
+
+      // Apply velocity
+      this.x += this.vx;
+      this.y += this.vy;
+
+      // Clamp inside canvas bounds with margin
+      const m = CONFIG.rigMargin;
+      if (this.x < m) this.x = m;
+      if (this.x > width - m) this.x = width - m;
+      if (this.y < m) this.y = m;
+      if (this.y > height - m) this.y = height - m;
+
+      // Stop tiny residual velocity to save CPU
+      if (Math.abs(this.vx) < 0.005) this.vx = 0;
+      if (Math.abs(this.vy) < 0.005) this.vy = 0;
+    }
+
+    draw(time) {
+      const cx = this.x;
+      const cy = this.y;
+      const bob = Math.sin(time * 0.004 + this.bobOffset) * 1.5;
+
+      ctx.save();
+      ctx.translate(cx, cy + bob);
+
+      // Outer targeting reticle (faint, pulsing)
+      const pulse = Math.sin(time * 0.005) * 0.3 + 0.7;
+      ctx.strokeStyle = CONFIG.rigReticleColor;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.35 * pulse;
+      ctx.shadowColor = CONFIG.rigReticleColor;
+      ctx.shadowBlur = 6 * pulse;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius + 6, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Reticle crosshair
+      ctx.beginPath();
+      ctx.moveTo(0, -(this.radius + 6));
+      ctx.lineTo(0, this.radius + 6);
+      ctx.moveTo(-(this.radius + 6), 0);
+      ctx.lineTo(this.radius + 6, 0);
+      ctx.stroke();
+
+      // Alignment pointer (direction indicator)
+      ctx.save();
+      ctx.rotate(this.angle);
+      ctx.strokeStyle = CONFIG.rigPointerColor;
+      ctx.lineWidth = 2.5;
+      ctx.globalAlpha = 0.85;
+      ctx.shadowColor = CONFIG.rigPointerColor;
+      ctx.shadowBlur = 10;
+      // Pointer shaft
+      ctx.beginPath();
+      ctx.moveTo(this.radius + 2, 0);
+      ctx.lineTo(this.radius + 16, 0);
+      ctx.stroke();
+      // Pointer arrowhead
+      ctx.beginPath();
+      ctx.moveTo(this.radius + 16, 0);
+      ctx.lineTo(this.radius + 10, -4);
+      ctx.lineTo(this.radius + 10, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Central core (glowing)
+      ctx.fillStyle = CONFIG.rigCoreColor;
+      ctx.globalAlpha = 0.9;
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Inner dark core
+      ctx.fillStyle = CONFIG.bgColor;
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sector markings around the core (navigation feel)
+      ctx.strokeStyle = CONFIG.rigPointerColor;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.45;
+      ctx.shadowBlur = 0;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const r1 = this.radius * 0.55;
+        const r2 = this.radius * 0.72;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * r1, Math.sin(a) * r1);
+        ctx.lineTo(Math.cos(a) * r2, Math.sin(a) * r2);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  const rig = new Rig();
 
   // ------------------------------------------------------------------
   // Containment rings — cyclotron visual with ticks & markings
@@ -426,6 +613,10 @@
     // Self-illuminated effects drawn on top (not dimmed by ambient flicker)
     drawParticles();
     drawWarningLights(time);
+
+    // Player rig — drawn last so it sits on top of the chamber
+    rig.update();
+    rig.draw(time);
 
     animationId = requestAnimationFrame(animate);
   }
