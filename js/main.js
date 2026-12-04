@@ -1,5 +1,5 @@
 /* ========================================
-   G0743: Isotope Sextant — Phase 7 — Moving Shoals & Collision Detection
+   G0743: Isotope Sextant — Phase 8 — Dual-Battery Resource System
    ======================================== */
 
 (function () {
@@ -71,6 +71,14 @@
       },
       cooldownSeconds: 1.0,
       integrityPenalty: 15,
+    },
+    // Dual-battery resource system
+    battery: {
+      maxCapacity: 100,
+      drainRate: 8,        // charge per second while active
+      recoverRate: 6,      // charge per second while idle
+      lowThreshold: 30,    // percent below which warning shows
+      depletionPenalty: 2, // integrity per second when either battery is depleted
     },
   };
 
@@ -694,6 +702,40 @@
         }
 
         break;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Dual-battery resource system — drain on active gameplay, recover when idle
+  // ------------------------------------------------------------------
+  function updateBatteries() {
+    const now = Date.now() * 0.001;
+    const dt = now - (updateBatteries._last || now);
+    updateBatteries._last = now;
+    if (dt <= 0) return;
+
+    const alignmentActive = alignmentHoldTimer > 0;
+    const rigMoving = Math.abs(rig.vx) > 0.01 || Math.abs(rig.vy) > 0.01;
+
+    if (alignmentActive) {
+      GAME_STATE.batteryA = Math.max(0, GAME_STATE.batteryA - CONFIG.battery.drainRate * dt);
+    } else {
+      GAME_STATE.batteryA = Math.min(CONFIG.battery.maxCapacity, GAME_STATE.batteryA + CONFIG.battery.recoverRate * dt);
+    }
+
+    if (rigMoving) {
+      GAME_STATE.batteryB = Math.max(0, GAME_STATE.batteryB - CONFIG.battery.drainRate * dt);
+    } else {
+      GAME_STATE.batteryB = Math.min(CONFIG.battery.maxCapacity, GAME_STATE.batteryB + CONFIG.battery.recoverRate * dt);
+    }
+
+    if (GAME_STATE.batteryA <= 0 || GAME_STATE.batteryB <= 0) {
+      GAME_STATE.integrity = Math.max(0, GAME_STATE.integrity - CONFIG.battery.depletionPenalty * dt);
+      if (GAME_STATE.integrity <= 30) {
+        GAME_STATE.objective = 'WARNING — Integrity critical';
+      } else if (GAME_STATE.integrity <= 60) {
+        GAME_STATE.objective = 'CAUTION — Integrity degraded';
       }
     }
   }
@@ -1446,7 +1488,9 @@
     // Update HUD from centralized game state
     updateHUD(time);
 
-    animationId = requestAnimationFrame(animate);
+    updateBatteries();
+
+animationId = requestAnimationFrame(animate);
   }
 
   // ------------------------------------------------------------------
@@ -1485,6 +1529,10 @@
 
       // Reset shoal hazards for a fresh game
       initShoals();
+
+      // Reset dual batteries for a fresh game
+      GAME_STATE.batteryA = CONFIG.battery.maxCapacity;
+      GAME_STATE.batteryB = CONFIG.battery.maxCapacity;
 
       showHUD();
     }, 600);
