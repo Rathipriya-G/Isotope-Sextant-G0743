@@ -90,6 +90,18 @@
       trailLength: 6,      // number of trail segments
       trailColor: '#bfe3ff',
     },
+    // Decaying particle trail hazards
+    trailHazard: {
+      lifetime: 2.0,            // seconds a trail segment remains visible
+      hazardDelay: 0.5,         // seconds before a segment becomes dangerous
+      damageRadius: 18,         // collision hitbox radius
+      integrityDamage: 10,      // integrity lost on collision
+      colors: {
+        safe: '#00d9ff',        // cyan — newly created, not yet hazardous
+        danger: '#ffb300',      // amber — dangerous to touch
+        decay: 'rgba(255, 42, 42, 0.35)', // red — fading out
+      },
+    },
   };
 
   // ------------------------------------------------------------------
@@ -738,6 +750,11 @@
   let dashDirection = { x: 1, y: 0 }; // normalized direction of current dash
 
   // ------------------------------------------------------------------
+  // Decaying trail hazard state
+  // ------------------------------------------------------------------
+  let trailHazardCooldown = 0;      // seconds before next trail-hazard penalty allowed
+
+  // ------------------------------------------------------------------
   // Dual-battery resource system — drain on active gameplay, recover when idle
   // ------------------------------------------------------------------
   function updateBatteries() {
@@ -879,6 +896,87 @@
 
       ctx.beginPath();
       ctx.arc(t.x, t.y, width * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
+  // Decaying trail hazard logic — trails from dashes become temporary dangers
+  // ------------------------------------------------------------------
+  function updateTrailHazards() {
+    // Decrement hazard cooldown
+    if (trailHazardCooldown > 0) {
+      trailHazardCooldown = Math.max(0, trailHazardCooldown - 1 / 60);
+    }
+
+    // Check collision between rig and each hazardous trail segment
+    if (trailHazardCooldown <= 0 && dashTrail.length > 0) {
+      for (let i = dashTrail.length - 1; i >= 0; i--) {
+        const t = dashTrail[i];
+
+        // Only segments past the hazard delay are dangerous
+        if (t.age < CONFIG.trailHazard.hazardDelay) continue;
+
+        const dx = rig.x - t.x;
+        const dy = rig.y - t.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+
+        if (dist <= CONFIG.rigRadius + CONFIG.trailHazard.damageRadius) {
+          // Collision with trail hazard
+          trailHazardCooldown = CONFIG.shoals.cooldownSeconds;
+          GAME_STATE.integrity = Math.max(0, GAME_STATE.integrity - CONFIG.trailHazard.integrityDamage);
+          createBurst(t.x, t.y, Math.atan2(dy, dx));
+
+          if (GAME_STATE.integrity <= 30) {
+            GAME_STATE.objective = 'WARNING — Integrity critical';
+          } else if (GAME_STATE.integrity <= 60) {
+            GAME_STATE.objective = 'CAUTION — Integrity degraded';
+          }
+
+          break; // one penalty per frame
+        }
+      }
+    }
+  }
+
+  function drawTrailHazards() {
+    if (dashTrail.length === 0) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+
+    for (const t of dashTrail) {
+      const agePct = t.age / CONFIG.trailHazard.lifetime;
+      const isHazardous = t.age >= CONFIG.trailHazard.hazardDelay;
+
+      let color, alpha, blur;
+      if (isHazardous && agePct > 0.8) {
+        // Decaying — red tint
+        color = CONFIG.trailHazard.colors.decay;
+        alpha = 0.4 * (1 - agePct);
+        blur = 4 * (1 - agePct);
+      } else if (isHazardous) {
+        // Dangerous — amber warning
+        color = CONFIG.trailHazard.colors.danger;
+        alpha = 0.7 * (1 - agePct);
+        blur = 10 * (1 - agePct);
+      } else {
+        // Safe — cyan, newly created
+        color = CONFIG.trailHazard.colors.safe;
+        alpha = 0.5 * (1 - agePct);
+        blur = 6 * (1 - agePct);
+      }
+
+      ctx.fillStyle = color;
+      ctx.globalAlpha = alpha;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+
+      const size = 4 * (1 - agePct);
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, size, 0, Math.PI * 2);
       ctx.fill();
     }
 
